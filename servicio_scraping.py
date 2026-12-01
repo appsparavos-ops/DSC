@@ -29,6 +29,48 @@ UY_TZ = timezone(timedelta(hours=-3))
 LIVE_LOCK = threading.Lock()
 LIVE_EVENTS = deque(maxlen=300)
 LIVE_SEQ = 0
+PLAYER_NAMES = {}
+
+
+def cache_player_names(players):
+    """Guarda en memoria el mapa DNI -> NOMBRE a partir de /players."""
+    if not isinstance(players, dict):
+        return
+    with LIVE_LOCK:
+        for dni, player in players.items():
+            if not isinstance(player, dict):
+                continue
+            personal = player.get('datosPersonales')
+            if isinstance(personal, dict):
+                nombre = (personal.get('NOMBRE') or '').strip()
+                if nombre:
+                    PLAYER_NAMES[str(dni).strip()] = nombre
+
+
+def resolve_player_label(dni):
+    """Devuelve el nombre del jugador si está disponible; si no, hace fallback a DNI."""
+    dni_str = str(dni or '').strip()
+    if not dni_str:
+        return 'Jugador desconocido'
+
+    with LIVE_LOCK:
+        cached = PLAYER_NAMES.get(dni_str)
+    if cached:
+        return cached
+
+    try:
+        db = get_db()
+        if db is not None:
+            nombre = db.child('jugadores').child(dni_str).child('datosPersonales').child('NOMBRE').get()
+            if isinstance(nombre, str) and nombre.strip():
+                clean_name = nombre.strip()
+                with LIVE_LOCK:
+                    PLAYER_NAMES[dni_str] = clean_name
+                return clean_name
+    except Exception:
+        pass
+
+    return f"DNI {dni_str}"
 
 
 def append_live_event(message, level='info'):
@@ -153,6 +195,7 @@ def get_players():
     else:
         players = firebase_service.get_players(db)
 
+    cache_player_names(players)
     count = len(players) if isinstance(players, dict) else 0
     append_live_event(f"Temporada {season or 'Todas'}: {count} registro(s) leídos.")
     return jsonify(players)
@@ -221,22 +264,23 @@ def get_report_emails():
 def scrape():
     data = request.json
     dni = data.get('dni')
+    player_label = resolve_player_label(dni)
     print(f">>> Solicitud de scraping recibida para DNI: {dni}")
-    append_live_event(f"Consultando SND: DNI {dni}...")
+    append_live_event(f"Consultando SND: {player_label}...")
     
     try:
         scraper.initialize_driver(logger=print)
         desde, hasta = scraper.scrape_player_data(dni, logger=print)
         
         if desde and hasta:
-            append_live_event(f"SND DNI {dni} → Ficha vigente hasta {hasta}", level='success')
+            append_live_event(f"SND {player_label} → Ficha vigente hasta {hasta}", level='success')
             response = {'success': True, 'desde': desde, 'hasta': hasta}
         else:
-            append_live_event(f"SND DNI {dni} → Sin fecha registrada", level='warning')
+            append_live_event(f"SND {player_label} → Sin fecha registrada", level='warning')
             response = {'success': False, 'desde': desde, 'hasta': hasta}
     except Exception as e:
         print(f"!!! Error durante el scraping: {e}")
-        append_live_event(f"Error consultando DNI {dni}: {e}", level='error')
+        append_live_event(f"Error consultando {player_label}: {e}", level='error')
         response = {'success': False, 'error': str(e)}
     
     return jsonify(response)
@@ -248,6 +292,7 @@ def update_player():
     dni = data.get('dni')
     desde = data.get('desde')
     hasta = data.get('hasta')
+    player_label = resolve_player_label(dni)
     
     print(f">>> Solicitud de actualización en Firebase para DNI: {dni}")
     db = get_db()
@@ -255,9 +300,9 @@ def update_player():
         return jsonify({'error': 'Firebase no inicializado'}), 500
     success = firebase_service.update_player_fm(db, dni, desde, hasta)
     if success:
-        append_live_event(f"Guardado en Firebase: DNI {dni} → hasta {hasta}", level='success')
+        append_live_event(f"Guardado en Firebase: {player_label} → hasta {hasta}", level='success')
     else:
-        append_live_event(f"No se pudo guardar en Firebase: DNI {dni}", level='error')
+        append_live_event(f"No se pudo guardar en Firebase: {player_label}", level='error')
     
     return jsonify({'success': success})
 

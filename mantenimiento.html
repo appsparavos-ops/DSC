@@ -407,10 +407,6 @@
             <div class="rounded-xl border border-white/10 bg-black/80 overflow-hidden mb-5">
                 <div class="flex items-center justify-between px-3 py-2 bg-white/5 border-b border-white/10 text-[11px] uppercase tracking-wider text-gray-400">
                     <span>Progreso en vivo</span>
-                    <a id="fichas-github-link" href="#" target="_blank" rel="noopener noreferrer"
-                        class="hidden text-indigo-400 hover:text-indigo-300 font-semibold">
-                        Ver en GitHub ↗
-                    </a>
                 </div>
                 <div id="fichas-live-log"
                     class="p-4 h-64 overflow-y-auto font-mono text-xs leading-relaxed space-y-1 text-emerald-300">
@@ -638,7 +634,6 @@
 
                 const startBtn = document.getElementById('fichas-start-btn');
                 const stepInfo = document.getElementById('fichas-step-info');
-                const ghLink = document.getElementById('fichas-github-link');
                 const run = data.run;
 
                 if (data.run_pending) {
@@ -653,11 +648,6 @@
                     startBtn.disabled = false;
                     startBtn.textContent = 'Ejecutar Ahora';
                     return;
-                }
-
-                if (run.html_url) {
-                    ghLink.href = run.html_url;
-                    ghLink.classList.remove('hidden');
                 }
 
                 const runLabel = run.run_number ? `Corrida #${run.run_number}` : 'Corrida actual';
