@@ -2,8 +2,8 @@ name: Actualizar Fichas Médicas
 
 on:
   schedule:
-    # 18:00 Uruguay (15:00 UTC) - Lunes a Viernes
-    - cron: '0 21 * * 1-5'
+    # 17:43 Uruguay (20:43 UTC) - Lunes a Viernes
+    - cron: '43 20 * * 1-5'
   workflow_dispatch:
     inputs:
       dry_run:
