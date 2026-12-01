@@ -448,6 +448,86 @@ def fichas_status():
         'last_seq': last_seq,
     })
 
+
+@app.route('/cancel_fichas', methods=['POST'])
+@require_firebase_admin
+def cancel_fichas():
+    """Cancela la corrida activa del workflow actualizar-fichas.yml en GitHub Actions."""
+    github_token = os.environ.get('GITHUB_DISPATCH_TOKEN', '').strip()
+    if not github_token:
+        return jsonify({
+            'ok': False,
+            'error': 'GITHUB_DISPATCH_TOKEN no está configurado en Render.'
+        }), 503
+
+    repo = os.environ.get('GITHUB_REPOSITORY', 'appsparavos-ops/DSC').strip()
+    workflow = os.environ.get('GITHUB_FICHAS_WORKFLOW', 'actualizar-fichas.yml').strip()
+
+    payload = request.get_json(silent=True) or {}
+    raw_run_id = payload.get('run_id')
+    run_id = None
+    if raw_run_id is not None:
+        try:
+            parsed = int(raw_run_id)
+            if parsed > 0:
+                run_id = parsed
+        except (TypeError, ValueError):
+            return jsonify({'ok': False, 'error': 'run_id inválido.'}), 400
+
+    try:
+        if run_id is None:
+            runs_url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs?per_page=1"
+            runs_data = github_api_get(runs_url, github_token)
+            runs = runs_data.get('workflow_runs') or []
+            active_run = next((r for r in runs if r.get('status') != 'completed'), None)
+            if not active_run or not active_run.get('id'):
+                return jsonify({
+                    'ok': False,
+                    'error': 'No hay ninguna ejecución activa para cancelar.'
+                }), 409
+            run_id = active_run['id']
+
+        cancel_url = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/cancel"
+        req = urllib.request.Request(
+            cancel_url,
+            data=b'',
+            method='POST',
+            headers={
+                'Accept': 'application/vnd.github+json',
+                'Authorization': f'Bearer {github_token}',
+                'User-Agent': 'DSC-Render-Backend',
+                'X-GitHub-Api-Version': '2022-11-28',
+            }
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            status = resp.getcode()
+
+        print(f">>> Cancelación solicitada para run {run_id} en GitHub Actions (HTTP {status}).")
+        append_live_event("Cancelación solicitada por administrador. Deteniendo ejecución...", level='warning')
+        return jsonify({
+            'ok': True,
+            'message': 'Solicitud de cancelación enviada a GitHub Actions.',
+            'run_id': run_id,
+        })
+    except urllib.error.HTTPError as e:
+        error_body = e.read().decode('utf-8', errors='replace')
+        print(f"!!! Error cancelando run {run_id} en GitHub API ({e.code}): {error_body}")
+        if e.code == 409:
+            return jsonify({
+                'ok': False,
+                'error': 'La ejecución ya finalizó y no se puede cancelar.'
+            }), 409
+        return jsonify({
+            'ok': False,
+            'error': f'GitHub API respondió HTTP {e.code}.'
+        }), 502
+    except Exception as e:
+        print(f"!!! Error conectando con GitHub API al cancelar: {e}")
+        return jsonify({
+            'ok': False,
+            'error': 'No se pudo conectar con GitHub Actions para cancelar.'
+        }), 502
+
 if __name__ == '__main__':
     # El puerto lo asigna la plataforma de hosting (Render/Railway/etc)
     port = int(os.environ.get('PORT', 5000))

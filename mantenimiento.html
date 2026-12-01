@@ -414,15 +414,38 @@
                 </div>
             </div>
 
-            <div class="flex flex-col sm:flex-row justify-end gap-3">
-                <button type="button" onclick="closeFichasModal()"
-                    class="px-5 py-2.5 rounded-xl font-semibold text-gray-300 bg-white/5 hover:bg-white/10 border border-white/10 transition-all">
-                    Cerrar
+            <!-- Advertencia de cancelación SI/NO -->
+            <div id="fichas-cancel-confirm" class="hidden mb-4 p-4 rounded-xl border border-red-500/40 bg-red-950/50">
+                <p class="text-sm text-red-200 font-medium mb-3">
+                    ⚠️ ¿Seguro que deseas cancelar el proceso en ejecución? Los jugadores ya guardados hasta este momento conservarán su nueva fecha, pero el proceso se detendrá inmediatamente.
+                </p>
+                <div class="flex justify-end gap-2">
+                    <button type="button" onclick="hideCancelConfirm()"
+                        class="px-4 py-1.5 rounded-lg text-xs font-bold text-gray-200 bg-white/10 hover:bg-white/20 transition-all">
+                        NO
+                    </button>
+                    <button type="button" id="fichas-confirm-cancel-btn" onclick="confirmCancelFichas()"
+                        class="px-4 py-1.5 rounded-lg text-xs font-bold text-white bg-red-600 hover:bg-red-500 transition-all">
+                        SÍ, CANCELAR
+                    </button>
+                </div>
+            </div>
+
+            <div class="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3">
+                <button type="button" id="fichas-cancel-btn" onclick="showCancelConfirm()"
+                    class="hidden px-5 py-2.5 rounded-xl font-bold text-red-200 bg-red-600/20 hover:bg-red-600/40 border border-red-500/40 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
+                    Cancelar proceso
                 </button>
-                <button type="button" id="fichas-start-btn" onclick="startFichasRun()"
-                    class="px-5 py-2.5 rounded-xl font-bold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg">
-                    Ejecutar Ahora
-                </button>
+                <div class="flex flex-col sm:flex-row justify-end gap-3 sm:ml-auto">
+                    <button type="button" onclick="closeFichasModal()"
+                        class="px-5 py-2.5 rounded-xl font-semibold text-gray-300 bg-white/5 hover:bg-white/10 border border-white/10 transition-all">
+                        Cerrar
+                    </button>
+                    <button type="button" id="fichas-start-btn" onclick="startFichasRun()"
+                        class="px-5 py-2.5 rounded-xl font-bold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg">
+                        Ejecutar Ahora
+                    </button>
+                </div>
             </div>
         </div>
     </div>
@@ -439,9 +462,12 @@
         const RENDER_BASE_URL = 'https://dsc-vh8j.onrender.com';
         const FICHAS_TRIGGER_URL = `${RENDER_BASE_URL}/trigger_fichas`;
         const FICHAS_STATUS_URL = `${RENDER_BASE_URL}/fichas_status`;
+        const FICHAS_CANCEL_URL = `${RENDER_BASE_URL}/cancel_fichas`;
 
         let fichasState = {
             running: false,
+            cancelling: false,
+            currentRunId: null,
             sinceSeq: 0,
             triggeredAt: '',
             lastStep: null,
@@ -450,6 +476,71 @@
             initialized: false,
         };
 
+        function setCancelButtonVisible(visible) {
+            const cancelBtn = document.getElementById('fichas-cancel-btn');
+            if (!cancelBtn) return;
+            if (visible) {
+                cancelBtn.classList.remove('hidden');
+            } else {
+                cancelBtn.classList.add('hidden');
+                hideCancelConfirm();
+            }
+        }
+
+        function showCancelConfirm() {
+            if (!fichasState.running || fichasState.cancelling) return;
+            document.getElementById('fichas-cancel-confirm').classList.remove('hidden');
+        }
+
+        function hideCancelConfirm() {
+            document.getElementById('fichas-cancel-confirm').classList.add('hidden');
+        }
+
+        async function confirmCancelFichas() {
+            if (!fichasState.running || fichasState.cancelling) return;
+            const user = auth.currentUser;
+            if (!user) return;
+
+            const cancelBtn = document.getElementById('fichas-cancel-btn');
+            const confirmBtn = document.getElementById('fichas-confirm-cancel-btn');
+            fichasState.cancelling = true;
+            cancelBtn.disabled = true;
+            cancelBtn.textContent = 'Cancelando...';
+            confirmBtn.disabled = true;
+            hideCancelConfirm();
+            appendModalLog('Enviando solicitud de cancelación...', 'warning');
+
+            try {
+                const idToken = await user.getIdToken();
+                const bodyPayload = fichasState.currentRunId ? { run_id: fichasState.currentRunId } : {};
+                const response = await fetch(FICHAS_CANCEL_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${idToken}`
+                    },
+                    body: JSON.stringify(bodyPayload)
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.ok) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+
+                if (typeof AuditLogger !== 'undefined') {
+                    AuditLogger.log('canceló manualmente la actualización de Fichas Médicas desde Mantenimiento');
+                }
+                setFichasBadge('Cancelando...', 'cancelled');
+                document.getElementById('fichas-step-info').textContent = 'Deteniendo ejecución en GitHub Actions...';
+                await pollFichasStatus();
+            } catch (error) {
+                fichasState.cancelling = false;
+                cancelBtn.disabled = false;
+                cancelBtn.textContent = 'Cancelar proceso';
+                confirmBtn.disabled = false;
+                appendModalLog(`No se pudo cancelar: ${error.message}`, 'error');
+            }
+        }
+
         function setFichasBadge(text, style) {
             const badge = document.getElementById('fichas-status-badge');
             const styles = {
@@ -457,6 +548,7 @@
                 queued: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
                 running: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40 animate-pulse',
                 success: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+                cancelled: 'bg-amber-500/20 text-amber-200 border-amber-500/40',
                 error: 'bg-red-500/20 text-red-300 border-red-500/40',
             };
             badge.className = `px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider border ${styles[style] || styles.idle}`;
@@ -548,11 +640,19 @@
             }
 
             const startBtn = document.getElementById('fichas-start-btn');
+            const cancelBtn = document.getElementById('fichas-cancel-btn');
+            const confirmCancelBtn = document.getElementById('fichas-confirm-cancel-btn');
             fichasState.running = true;
+            fichasState.cancelling = false;
+            fichasState.currentRunId = null;
             fichasState.lastStep = null;
             fichasState.lastStatus = null;
             startBtn.disabled = true;
             startBtn.textContent = 'Ejecutándose...';
+            cancelBtn.disabled = false;
+            cancelBtn.textContent = 'Cancelar proceso';
+            confirmCancelBtn.disabled = false;
+            setCancelButtonVisible(true);
 
             resetModalLog('Iniciando solicitud...');
             setFichasBadge('Iniciando...', 'queued');
@@ -593,6 +693,8 @@
                 }
             } catch (error) {
                 fichasState.running = false;
+                fichasState.cancelling = false;
+                setCancelButtonVisible(false);
                 startBtn.disabled = false;
                 startBtn.textContent = 'Ejecutar Ahora';
                 setFichasBadge('Error', 'error');
@@ -633,16 +735,23 @@
                 }
 
                 const startBtn = document.getElementById('fichas-start-btn');
+                const cancelBtn = document.getElementById('fichas-cancel-btn');
+                const confirmCancelBtn = document.getElementById('fichas-confirm-cancel-btn');
                 const stepInfo = document.getElementById('fichas-step-info');
                 const run = data.run;
 
                 if (data.run_pending) {
-                    setFichasBadge('En cola', 'queued');
-                    stepInfo.textContent = 'Esperando que GitHub Actions cree la ejecución...';
+                    setCancelButtonVisible(true);
+                    setFichasBadge(fichasState.cancelling ? 'Cancelando...' : 'En cola', fichasState.cancelling ? 'cancelled' : 'queued');
+                    stepInfo.textContent = fichasState.cancelling
+                        ? 'Deteniendo ejecución en GitHub Actions...'
+                        : 'Esperando que GitHub Actions cree la ejecución...';
                     return;
                 }
 
                 if (!run) {
+                    fichasState.currentRunId = null;
+                    setCancelButtonVisible(false);
                     setFichasBadge('Listo', 'idle');
                     stepInfo.textContent = 'Presioná «Ejecutar Ahora» para lanzar una actualización.';
                     startBtn.disabled = false;
@@ -654,10 +763,20 @@
 
                 if (run.status !== 'completed') {
                     fichasState.running = true;
+                    fichasState.currentRunId = run.id || null;
                     startBtn.disabled = true;
                     startBtn.textContent = 'Ejecutándose...';
+                    setCancelButtonVisible(true);
+                    if (!fichasState.cancelling) {
+                        cancelBtn.disabled = false;
+                        cancelBtn.textContent = 'Cancelar proceso';
+                        confirmCancelBtn.disabled = false;
+                    }
 
-                    if (run.status === 'queued' || run.status === 'waiting') {
+                    if (fichasState.cancelling) {
+                        setFichasBadge('Cancelando...', 'cancelled');
+                        stepInfo.textContent = `${runLabel} — Cancelando ejecución...`;
+                    } else if (run.status === 'queued' || run.status === 'waiting') {
                         setFichasBadge('En cola', 'queued');
                         stepInfo.textContent = `${runLabel} — Esperando runner disponible en GitHub...`;
                     } else {
@@ -679,7 +798,13 @@
                 } else {
                     const wasRunning = fichasState.running;
                     fichasState.running = false;
+                    fichasState.cancelling = false;
+                    fichasState.currentRunId = null;
                     stopFichasPolling();
+                    setCancelButtonVisible(false);
+                    cancelBtn.disabled = false;
+                    cancelBtn.textContent = 'Cancelar proceso';
+                    confirmCancelBtn.disabled = false;
                     startBtn.disabled = false;
                     startBtn.textContent = 'Ejecutar Ahora';
 
@@ -688,6 +813,13 @@
                         stepInfo.textContent = `${runLabel} finalizada correctamente. El informe se envió por correo.`;
                         if (wasRunning || fichasState.lastStatus !== 'completed') {
                             appendModalLog(`Proceso finalizado con éxito (${runLabel}).`, 'success');
+                        }
+                        updateCardSummary('Fichas Médicas', 'Actualizar fichas médicas ahora', 'text-xs text-gray-400');
+                    } else if (run.conclusion === 'cancelled') {
+                        setFichasBadge('Cancelado', 'cancelled');
+                        stepInfo.textContent = `${runLabel} cancelada por el usuario.`;
+                        if (wasRunning || fichasState.lastStatus !== 'completed') {
+                            appendModalLog(`Ejecución cancelada (${runLabel}).`, 'warning');
                         }
                         updateCardSummary('Fichas Médicas', 'Actualizar fichas médicas ahora', 'text-xs text-gray-400');
                     } else {
