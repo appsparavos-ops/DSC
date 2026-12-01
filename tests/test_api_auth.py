@@ -1,9 +1,17 @@
 import unittest
 
-from actualizador.api_auth import is_valid_bearer_token
+from actualizador.api_auth import extract_bearer_token, is_valid_bearer_token
 
 
 class BearerTokenTests(unittest.TestCase):
+    def test_extracts_bearer_token(self):
+        self.assertEqual(extract_bearer_token("Bearer my-token"), "my-token")
+        self.assertEqual(extract_bearer_token("  bEaReR  my-token  "), "my-token")
+        self.assertIsNone(extract_bearer_token(""))
+        self.assertIsNone(extract_bearer_token("Basic my-token"))
+        self.assertIsNone(extract_bearer_token("Bearer"))
+        self.assertIsNone(extract_bearer_token("Bearer one two"))
+
     def test_accepts_the_correct_bearer_token(self):
         self.assertTrue(is_valid_bearer_token("secret-value", "Bearer secret-value"))
 

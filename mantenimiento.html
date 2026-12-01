@@ -156,21 +156,22 @@
             </header>
 
             <div id="buttons-grid" class="grid grid-cols-1 md:grid-cols-4 gap-4">
-                <!-- Fichas Medicas -->
-                <a href="actualizador.html" data-id="fichas"
-                    class="nav-button flex items-center p-4 rounded-xl border border-white/10 bg-white/5">
-                    <div class="icon-box">
-                        <svg class="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <!-- Fichas Medicas (dispara workflow en GitHub Actions) -->
+                <button type="button" id="run-fichas-btn" data-id="fichas"
+                    onclick="triggerFichasWorkflow()"
+                    class="nav-button flex items-center text-left w-full p-4 rounded-xl border border-white/10 bg-white/5 hover:!bg-emerald-900/20 hover:!border-emerald-500/50">
+                    <div class="icon-box flex-shrink-0 !bg-gradient-to-br !from-emerald-600 !to-emerald-800">
+                        <svg id="run-fichas-icon" class="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                 d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z">
                             </path>
                         </svg>
                     </div>
-                    <div>
-                        <h3 class="font-bold text-lg">Fichas Médicas</h3>
-                        <p class="text-xs text-gray-400">Control de vencimientos y salud</p>
+                    <div class="min-w-0">
+                        <h3 id="run-fichas-title" class="font-bold text-lg">Fichas Médicas</h3>
+                        <p id="run-fichas-subtitle" class="text-xs text-gray-400">Actualizar fichas médicas ahora</p>
                     </div>
-                </a>
+                </button>
 
                 <!-- Temporadas Activas -->
                 <a href="AutoSeasons.html" data-id="temporadas"
@@ -387,6 +388,77 @@
         const grid = document.getElementById('buttons-grid');
         let sortableInstance = null;
         let isSortableEnabled = false;
+        let isTriggeringFichas = false;
+        const FICHAS_TRIGGER_URL = 'https://dsc-vh8j.onrender.com/trigger_fichas';
+
+        async function triggerFichasWorkflow() {
+            if (isSortableEnabled || isTriggeringFichas) return;
+
+            const user = auth.currentUser;
+            if (!user) {
+                window.location.href = 'index.html';
+                return;
+            }
+
+            if (!confirm('¿Ejecutar ahora la actualización automática de Fichas Médicas?\n\nEl proceso tarda ~5 minutos y enviará el informe por correo al finalizar.')) {
+                return;
+            }
+
+            const btn = document.getElementById('run-fichas-btn');
+            const title = document.getElementById('run-fichas-title');
+            const subtitle = document.getElementById('run-fichas-subtitle');
+            const defaultTitle = 'Fichas Médicas';
+            const defaultSubtitle = 'Actualizar fichas médicas ahora';
+
+            isTriggeringFichas = true;
+            btn.disabled = true;
+            btn.classList.add('opacity-70');
+            title.textContent = 'Iniciando...';
+            subtitle.textContent = 'Conectando con Render (puede demorar ~30s si estaba en reposo)...';
+            subtitle.className = 'text-xs text-amber-300';
+
+            try {
+                const idToken = await user.getIdToken();
+                const response = await fetch(FICHAS_TRIGGER_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${idToken}`
+                    },
+                    body: JSON.stringify({ dry_run: false })
+                });
+
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.ok) {
+                    throw new Error(data.error || `Error del servidor (HTTP ${response.status})`);
+                }
+
+                if (typeof AuditLogger !== 'undefined') {
+                    AuditLogger.log('lanzó manualmente la actualización de Fichas Médicas desde Mantenimiento');
+                }
+
+                title.textContent = '¡Actualización Iniciada!';
+                subtitle.textContent = 'Corriendo en GitHub Actions (~5 min). Llegará el informe por mail.';
+                subtitle.className = 'text-xs text-emerald-300';
+
+                setTimeout(() => {
+                    title.textContent = defaultTitle;
+                    subtitle.textContent = defaultSubtitle;
+                    subtitle.className = 'text-xs text-gray-400';
+                    isTriggeringFichas = false;
+                    btn.disabled = false;
+                    btn.classList.remove('opacity-70');
+                }, 10000);
+            } catch (error) {
+                title.textContent = 'No se pudo iniciar';
+                subtitle.textContent = error.message || 'Error inesperado';
+                subtitle.className = 'text-xs text-red-300';
+                isTriggeringFichas = false;
+                btn.disabled = false;
+                btn.classList.remove('opacity-70');
+                alert(`No se pudo iniciar la actualización:\n${error.message}`);
+            }
+        }
 
         auth.onAuthStateChanged(user => {
             if (user) {

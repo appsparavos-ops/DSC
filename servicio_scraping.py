@@ -1,14 +1,18 @@
 from functools import wraps
 from flask import Flask, request, jsonify
 from flask_cors import CORS
+from firebase_admin import auth as firebase_auth
+import json
 import sys
 import os
+import urllib.error
+import urllib.request
 
 # Añadir el directorio actual al path para importar scraper y firebase_service
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from actualizador import scraper
 from actualizador import firebase_service
-from actualizador.api_auth import is_valid_bearer_token
+from actualizador.api_auth import extract_bearer_token, is_valid_bearer_token
 
 app = Flask(__name__)
 # Configuración explícita de CORS para permitir peticiones desde cualquier origen (GitHub Pages, localhost, etc.)
@@ -28,6 +32,41 @@ def require_automation_token(view_function):
         authorization = request.headers.get('Authorization', '')
         if not is_valid_bearer_token(expected_token, authorization):
             return jsonify({'error': 'No autorizado.'}), 401
+
+        return view_function(*args, **kwargs)
+
+    return wrapped
+
+def require_firebase_admin(view_function):
+    """Limita las rutas web a administradores autenticados con Firebase Auth."""
+    @wraps(view_function)
+    def wrapped(*args, **kwargs):
+        id_token = extract_bearer_token(request.headers.get('Authorization', ''))
+        if not id_token:
+            return jsonify({'ok': False, 'error': 'Token de sesión requerido.'}), 401
+
+        db = get_db()
+        if not db:
+            return jsonify({'ok': False, 'error': 'Firebase no inicializado en el servidor.'}), 503
+
+        try:
+            decoded = firebase_auth.verify_id_token(id_token)
+            uid = decoded.get('uid')
+        except Exception as e:
+            print(f"!!! Token de Firebase inválido: {e}")
+            return jsonify({'ok': False, 'error': 'Sesión inválida o expirada. Vuelve a iniciar sesión.'}), 401
+
+        if not uid or not isinstance(uid, str):
+            return jsonify({'ok': False, 'error': 'Usuario inválido.'}), 401
+
+        try:
+            admin_data = db.child('admins').child(uid).get()
+        except Exception as e:
+            print(f"!!! Error verificando admin en Firebase: {e}")
+            return jsonify({'ok': False, 'error': 'No se pudo verificar el permiso de administrador.'}), 503
+
+        if admin_data is None:
+            return jsonify({'ok': False, 'error': 'Acceso restringido a administradores.'}), 403
 
         return view_function(*args, **kwargs)
 
@@ -159,6 +198,67 @@ def update_player():
     success = firebase_service.update_player_fm(db, dni, desde, hasta)
     
     return jsonify({'success': success})
+
+@app.route('/trigger_fichas', methods=['POST'])
+@require_firebase_admin
+def trigger_fichas():
+    """Dispara el workflow actualizar-fichas.yml en GitHub Actions vía workflow_dispatch."""
+    github_token = os.environ.get('GITHUB_DISPATCH_TOKEN', '').strip()
+    if not github_token:
+        return jsonify({
+            'ok': False,
+            'error': 'GITHUB_DISPATCH_TOKEN no está configurado en Render.'
+        }), 503
+
+    repo = os.environ.get('GITHUB_REPOSITORY', 'appsparavos-ops/DSC').strip()
+    workflow = os.environ.get('GITHUB_FICHAS_WORKFLOW', 'actualizar-fichas.yml').strip()
+    ref = os.environ.get('GITHUB_FICHAS_REF', 'main').strip()
+
+    payload = request.get_json(silent=True) or {}
+    dry_run_bool = payload.get('dry_run') is True
+    dry_run_str = 'true' if dry_run_bool else 'false'
+
+    url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/dispatches"
+    body_bytes = json.dumps({
+        'ref': ref,
+        'inputs': {'dry_run': dry_run_str}
+    }).encode('utf-8')
+
+    req = urllib.request.Request(
+        url,
+        data=body_bytes,
+        method='POST',
+        headers={
+            'Accept': 'application/vnd.github+json',
+            'Authorization': f'Bearer {github_token}',
+            'User-Agent': 'DSC-Render-Backend',
+            'Content-Type': 'application/json',
+            'X-GitHub-Api-Version': '2022-11-28',
+        }
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            status = resp.getcode()
+        print(f">>> Workflow {workflow} disparado en GitHub Actions (HTTP {status}, dry_run={dry_run_str}).")
+        return jsonify({
+            'ok': True,
+            'message': 'Actualización de fichas médicas iniciada en GitHub Actions.',
+            'dry_run': dry_run_bool
+        })
+    except urllib.error.HTTPError as e:
+        error_body = e.read().decode('utf-8', errors='replace')
+        print(f"!!! Error de GitHub API ({e.code}): {error_body}")
+        return jsonify({
+            'ok': False,
+            'error': f'GitHub API respondió HTTP {e.code}.'
+        }), 502
+    except Exception as e:
+        print(f"!!! Error conectando con GitHub API: {e}")
+        return jsonify({
+            'ok': False,
+            'error': 'No se pudo conectar con GitHub Actions.'
+        }), 502
 
 if __name__ == '__main__':
     # El puerto lo asigna la plataforma de hosting (Render/Railway/etc)
