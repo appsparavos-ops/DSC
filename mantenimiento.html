@@ -158,7 +158,7 @@
             <div id="buttons-grid" class="grid grid-cols-1 md:grid-cols-4 gap-4">
                 <!-- Fichas Medicas (dispara workflow en GitHub Actions) -->
                 <button type="button" id="run-fichas-btn" data-id="fichas"
-                    onclick="triggerFichasWorkflow()"
+                    onclick="openFichasModal()"
                     class="nav-button flex items-center text-left w-full p-4 rounded-xl border border-white/10 bg-white/5 hover:!bg-emerald-900/20 hover:!border-emerald-500/50">
                     <div class="icon-box flex-shrink-0 !bg-gradient-to-br !from-emerald-600 !to-emerald-800">
                         <svg id="run-fichas-icon" class="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -380,6 +380,57 @@
         </div>
     </div>
 
+    <!-- Modal de Estado en Vivo: Fichas Médicas -->
+    <div id="fichas-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+        <div class="glass-card w-full max-w-2xl p-6 md:p-7 border border-white/15 bg-slate-950/95 shadow-2xl">
+            <div class="flex items-start justify-between gap-4 mb-4">
+                <div>
+                    <div class="flex items-center gap-3 flex-wrap">
+                        <h2 class="text-xl md:text-2xl font-bold text-white">Actualización de Fichas Médicas</h2>
+                        <span id="fichas-status-badge" class="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-slate-800 text-slate-300 border border-white/10">
+                            Verificando...
+                        </span>
+                    </div>
+                    <p id="fichas-step-info" class="text-xs md:text-sm text-gray-400 mt-1">
+                        Consultando estado actual...
+                    </p>
+                </div>
+                <button type="button" onclick="closeFichasModal()" aria-label="Cerrar"
+                    class="p-2 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 transition-colors">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+
+            <!-- Consola en vivo con autoscroll hacia arriba -->
+            <div class="rounded-xl border border-white/10 bg-black/80 overflow-hidden mb-5">
+                <div class="flex items-center justify-between px-3 py-2 bg-white/5 border-b border-white/10 text-[11px] uppercase tracking-wider text-gray-400">
+                    <span>Progreso en vivo</span>
+                    <a id="fichas-github-link" href="#" target="_blank" rel="noopener noreferrer"
+                        class="hidden text-indigo-400 hover:text-indigo-300 font-semibold">
+                        Ver en GitHub ↗
+                    </a>
+                </div>
+                <div id="fichas-live-log"
+                    class="p-4 h-64 overflow-y-auto font-mono text-xs leading-relaxed space-y-1 text-emerald-300">
+                    <div class="text-gray-400">&gt; Esperando actividad...</div>
+                </div>
+            </div>
+
+            <div class="flex flex-col sm:flex-row justify-end gap-3">
+                <button type="button" onclick="closeFichasModal()"
+                    class="px-5 py-2.5 rounded-xl font-semibold text-gray-300 bg-white/5 hover:bg-white/10 border border-white/10 transition-all">
+                    Cerrar
+                </button>
+                <button type="button" id="fichas-start-btn" onclick="startFichasRun()"
+                    class="px-5 py-2.5 rounded-xl font-bold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg">
+                    Ejecutar Ahora
+                </button>
+            </div>
+        </div>
+    </div>
+
     <script src="js/audit-logger.js"></script>
     <script>
         firebase.initializeApp(firebaseConfig);
@@ -388,34 +439,130 @@
         const grid = document.getElementById('buttons-grid');
         let sortableInstance = null;
         let isSortableEnabled = false;
-        let isTriggeringFichas = false;
-        const FICHAS_TRIGGER_URL = 'https://dsc-vh8j.onrender.com/trigger_fichas';
 
-        async function triggerFichasWorkflow() {
-            if (isSortableEnabled || isTriggeringFichas) return;
+        const RENDER_BASE_URL = 'https://dsc-vh8j.onrender.com';
+        const FICHAS_TRIGGER_URL = `${RENDER_BASE_URL}/trigger_fichas`;
+        const FICHAS_STATUS_URL = `${RENDER_BASE_URL}/fichas_status`;
 
+        let fichasState = {
+            running: false,
+            sinceSeq: 0,
+            triggeredAt: '',
+            lastStep: null,
+            lastStatus: null,
+            pollTimer: null,
+            initialized: false,
+        };
+
+        function setFichasBadge(text, style) {
+            const badge = document.getElementById('fichas-status-badge');
+            const styles = {
+                idle: 'bg-slate-800 text-slate-300 border-white/10',
+                queued: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+                running: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40 animate-pulse',
+                success: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+                error: 'bg-red-500/20 text-red-300 border-red-500/40',
+            };
+            badge.className = `px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider border ${styles[style] || styles.idle}`;
+            badge.textContent = text;
+        }
+
+        function appendModalLog(message, level = 'info', timeStr = null) {
+            const logBox = document.getElementById('fichas-live-log');
+            const placeholder = logBox.querySelector('[data-placeholder="true"]');
+            if (placeholder) placeholder.remove();
+
+            const line = document.createElement('div');
+            const colorMap = {
+                info: 'text-emerald-300',
+                success: 'text-green-400 font-semibold',
+                warning: 'text-amber-300',
+                error: 'text-red-400 font-semibold',
+                muted: 'text-gray-400',
+            };
+            line.className = colorMap[level] || colorMap.info;
+            const time = timeStr || new Date().toLocaleTimeString('es-UY', { hour12: false });
+            line.textContent = `[${time}] ${message}`;
+            logBox.appendChild(line);
+            // Autoscroll hacia abajo para que las líneas anteriores suban automáticamente
+            logBox.scrollTop = logBox.scrollHeight;
+        }
+
+        function resetModalLog(initialMessage) {
+            const logBox = document.getElementById('fichas-live-log');
+            logBox.innerHTML = '';
+            const line = document.createElement('div');
+            line.className = 'text-gray-400';
+            line.setAttribute('data-placeholder', 'true');
+            line.textContent = `> ${initialMessage}`;
+            logBox.appendChild(line);
+        }
+
+        function updateCardSummary(titleText, subtitleText, subtitleClass = 'text-xs text-gray-400') {
+            const title = document.getElementById('run-fichas-title');
+            const subtitle = document.getElementById('run-fichas-subtitle');
+            if (title) title.textContent = titleText;
+            if (subtitle) {
+                subtitle.textContent = subtitleText;
+                subtitle.className = subtitleClass;
+            }
+        }
+
+        function stopFichasPolling() {
+            if (fichasState.pollTimer) {
+                clearInterval(fichasState.pollTimer);
+                fichasState.pollTimer = null;
+            }
+        }
+
+        function startFichasPolling() {
+            stopFichasPolling();
+            fichasState.pollTimer = setInterval(pollFichasStatus, 2500);
+        }
+
+        async function openFichasModal() {
+            if (isSortableEnabled) return;
             const user = auth.currentUser;
             if (!user) {
                 window.location.href = 'index.html';
                 return;
             }
 
-            if (!confirm('¿Ejecutar ahora la actualización automática de Fichas Médicas?\n\nEl proceso tarda ~5 minutos y enviará el informe por correo al finalizar.')) {
+            document.getElementById('fichas-modal').classList.remove('hidden');
+
+            if (!fichasState.initialized) {
+                fichasState.initialized = true;
+                resetModalLog('Conectando con Render para verificar el último estado...');
+                setFichasBadge('Verificando...', 'idle');
+                document.getElementById('fichas-step-info').textContent = 'Consultando estado en GitHub Actions y Render...';
+                await pollFichasStatus();
+            }
+        }
+
+        function closeFichasModal() {
+            document.getElementById('fichas-modal').classList.add('hidden');
+        }
+
+        async function startFichasRun() {
+            if (fichasState.running) return;
+            const user = auth.currentUser;
+            if (!user) {
+                window.location.href = 'index.html';
                 return;
             }
 
-            const btn = document.getElementById('run-fichas-btn');
-            const title = document.getElementById('run-fichas-title');
-            const subtitle = document.getElementById('run-fichas-subtitle');
-            const defaultTitle = 'Fichas Médicas';
-            const defaultSubtitle = 'Actualizar fichas médicas ahora';
+            const startBtn = document.getElementById('fichas-start-btn');
+            fichasState.running = true;
+            fichasState.lastStep = null;
+            fichasState.lastStatus = null;
+            startBtn.disabled = true;
+            startBtn.textContent = 'Ejecutándose...';
 
-            isTriggeringFichas = true;
-            btn.disabled = true;
-            btn.classList.add('opacity-70');
-            title.textContent = 'Iniciando...';
-            subtitle.textContent = 'Conectando con Render (puede demorar ~30s si estaba en reposo)...';
-            subtitle.className = 'text-xs text-amber-300';
+            resetModalLog('Iniciando solicitud...');
+            setFichasBadge('Iniciando...', 'queued');
+            document.getElementById('fichas-step-info').textContent = 'Conectando con Render (puede demorar ~30s si estaba en reposo)...';
+            appendModalLog('Conectando con el servidor en Render...', 'muted');
+            updateCardSummary('Fichas Médicas', 'Ejecutándose en segundo plano...', 'text-xs text-amber-300');
 
             try {
                 const idToken = await user.getIdToken();
@@ -433,30 +580,138 @@
                     throw new Error(data.error || `Error del servidor (HTTP ${response.status})`);
                 }
 
+                fichasState.sinceSeq = Number(data.since_seq || 0);
+                fichasState.triggeredAt = data.triggered_at || '';
+
                 if (typeof AuditLogger !== 'undefined') {
                     AuditLogger.log('lanzó manualmente la actualización de Fichas Médicas desde Mantenimiento');
                 }
 
-                title.textContent = '¡Actualización Iniciada!';
-                subtitle.textContent = 'Corriendo en GitHub Actions (~5 min). Llegará el informe por mail.';
-                subtitle.className = 'text-xs text-emerald-300';
+                appendModalLog('Solicitud aceptada. Esperando que GitHub Actions asigne un runner...', 'info');
+                setFichasBadge('En cola', 'queued');
+                document.getElementById('fichas-step-info').textContent = 'Esperando inicio del workflow en GitHub Actions...';
 
-                setTimeout(() => {
-                    title.textContent = defaultTitle;
-                    subtitle.textContent = defaultSubtitle;
-                    subtitle.className = 'text-xs text-gray-400';
-                    isTriggeringFichas = false;
-                    btn.disabled = false;
-                    btn.classList.remove('opacity-70');
-                }, 10000);
+                await pollFichasStatus();
+                if (fichasState.running) {
+                    startFichasPolling();
+                }
             } catch (error) {
-                title.textContent = 'No se pudo iniciar';
-                subtitle.textContent = error.message || 'Error inesperado';
-                subtitle.className = 'text-xs text-red-300';
-                isTriggeringFichas = false;
-                btn.disabled = false;
-                btn.classList.remove('opacity-70');
-                alert(`No se pudo iniciar la actualización:\n${error.message}`);
+                fichasState.running = false;
+                startBtn.disabled = false;
+                startBtn.textContent = 'Ejecutar Ahora';
+                setFichasBadge('Error', 'error');
+                document.getElementById('fichas-step-info').textContent = error.message || 'No se pudo iniciar la ejecución.';
+                appendModalLog(`Error: ${error.message}`, 'error');
+                updateCardSummary('Fichas Médicas', 'Error al iniciar (clic para reintentar)', 'text-xs text-red-300');
+            }
+        }
+
+        async function pollFichasStatus() {
+            const user = auth.currentUser;
+            if (!user) return;
+
+            try {
+                const idToken = await user.getIdToken();
+                const params = new URLSearchParams({
+                    since: String(fichasState.sinceSeq || 0),
+                });
+                if (fichasState.triggeredAt) {
+                    params.set('after', fichasState.triggeredAt);
+                }
+
+                const response = await fetch(`${FICHAS_STATUS_URL}?${params.toString()}`, {
+                    headers: { 'Authorization': `Bearer ${idToken}` }
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.ok) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+
+                if (Array.isArray(data.events) && data.events.length > 0) {
+                    data.events.forEach(ev => {
+                        appendModalLog(ev.message, ev.level || 'info', ev.time);
+                    });
+                }
+                if (typeof data.last_seq === 'number' && data.last_seq > fichasState.sinceSeq) {
+                    fichasState.sinceSeq = data.last_seq;
+                }
+
+                const startBtn = document.getElementById('fichas-start-btn');
+                const stepInfo = document.getElementById('fichas-step-info');
+                const ghLink = document.getElementById('fichas-github-link');
+                const run = data.run;
+
+                if (data.run_pending) {
+                    setFichasBadge('En cola', 'queued');
+                    stepInfo.textContent = 'Esperando que GitHub Actions cree la ejecución...';
+                    return;
+                }
+
+                if (!run) {
+                    setFichasBadge('Listo', 'idle');
+                    stepInfo.textContent = 'Presioná «Ejecutar Ahora» para lanzar una actualización.';
+                    startBtn.disabled = false;
+                    startBtn.textContent = 'Ejecutar Ahora';
+                    return;
+                }
+
+                if (run.html_url) {
+                    ghLink.href = run.html_url;
+                    ghLink.classList.remove('hidden');
+                }
+
+                const runLabel = run.run_number ? `Corrida #${run.run_number}` : 'Corrida actual';
+
+                if (run.status !== 'completed') {
+                    fichasState.running = true;
+                    startBtn.disabled = true;
+                    startBtn.textContent = 'Ejecutándose...';
+
+                    if (run.status === 'queued' || run.status === 'waiting') {
+                        setFichasBadge('En cola', 'queued');
+                        stepInfo.textContent = `${runLabel} — Esperando runner disponible en GitHub...`;
+                    } else {
+                        setFichasBadge('Ejecutándose', 'running');
+                        stepInfo.textContent = run.current_step
+                            ? `${runLabel} — Paso: ${run.current_step}`
+                            : `${runLabel} — Ejecutando workflow...`;
+                    }
+
+                    if (run.current_step && run.current_step !== fichasState.lastStep) {
+                        fichasState.lastStep = run.current_step;
+                        appendModalLog(`[GitHub] Paso actual: ${run.current_step}`, 'muted');
+                    }
+
+                    if (!fichasState.pollTimer) {
+                        startFichasPolling();
+                    }
+                    updateCardSummary('Fichas Médicas', stepInfo.textContent, 'text-xs text-amber-300');
+                } else {
+                    const wasRunning = fichasState.running;
+                    fichasState.running = false;
+                    stopFichasPolling();
+                    startBtn.disabled = false;
+                    startBtn.textContent = 'Ejecutar Ahora';
+
+                    if (run.conclusion === 'success') {
+                        setFichasBadge('Completado', 'success');
+                        stepInfo.textContent = `${runLabel} finalizada correctamente. El informe se envió por correo.`;
+                        if (wasRunning || fichasState.lastStatus !== 'completed') {
+                            appendModalLog(`Proceso finalizado con éxito (${runLabel}).`, 'success');
+                        }
+                        updateCardSummary('Fichas Médicas', 'Actualizar fichas médicas ahora', 'text-xs text-gray-400');
+                    } else {
+                        setFichasBadge('Con errores', 'error');
+                        stepInfo.textContent = `${runLabel} terminó con estado: ${run.conclusion || 'error'}.`;
+                        if (wasRunning || fichasState.lastStatus !== 'completed') {
+                            appendModalLog(`La ejecución terminó con estado: ${run.conclusion || 'error'}.`, 'error');
+                        }
+                        updateCardSummary('Fichas Médicas', 'Última corrida con errores', 'text-xs text-red-300');
+                    }
+                    fichasState.lastStatus = 'completed';
+                }
+            } catch (error) {
+                appendModalLog(`Error consultando estado: ${error.message}`, 'warning');
             }
         }
 
