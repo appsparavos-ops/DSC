@@ -1,9 +1,8 @@
 name: Actualizar Fichas Médicas
 
 on:
-  schedule:
-    # 17:43 Uruguay (20:43 UTC) - Lunes a Viernes
-    - cron: '43 20 * * 1-5'
+  # Disparado a las 18:00 UY (Lunes a Viernes) desde cron-job.org vía GitHub API (workflow_dispatch)
+  # para evitar los retrasos de horas de la cola `on: schedule` de GitHub Actions.
   workflow_dispatch:
     inputs:
       dry_run:
