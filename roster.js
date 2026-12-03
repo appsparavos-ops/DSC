@@ -309,7 +309,11 @@ function loadPlayers(temporada) {
 
                 combined.DNI = dni;
                 combined.NOMBRE = personalData.NOMBRE || record.NOMBRE || 'N/N';
-                combined.NUMERO_TEMPORADA = record.Numero || record.NUMERO || record['Nº'] || "";
+                const primaryCat = String(record.CATEGORIA || "").trim();
+                const numeroDeMapa = (record.Numeros && typeof record.Numeros === 'object' && primaryCat && record.Numeros[primaryCat] !== undefined)
+                    ? record.Numeros[primaryCat]
+                    : "";
+                combined.NUMERO_TEMPORADA = record.Numero || record.NUMERO || record['Nº'] || numeroDeMapa || "";
                 combined.esAutorizado = record.esAutorizado === true || String(record.esAutorizado).toLowerCase() === 'true';
                 combined.categoriasAutorizadas = record.categoriasAutorizadas || [];
                 combined.equipoAutorizado = record.equipoAutorizado || "";
@@ -579,7 +583,7 @@ function renderPlayers() {
             const getNumA = (p) => {
                 const node = p._tipo === 'entrenadores' ? 'staff' : 'jugadores';
                 const entry = (rosterData[node] && rosterData[node][p.DNI]) || {};
-                const num = entry.numero || p.NUMERO_TEMPORADA || "";
+                const num = entry.numero || getPlayerSeasonNumber(p, selCat) || "";
                 if (num === "") return Infinity;
                 if (num === "0") return -2;
                 if (num === "00") return -1;
@@ -651,7 +655,7 @@ function renderPlayers() {
         const rosterEntry = (rosterData.jugadores && rosterData.jugadores[dni]) || { seleccionado: false, numero: "" };
 
         if (rosterEntry.seleccionado) {
-            const finalNum = String(rosterEntry.numero || p.NUMERO_TEMPORADA || "").trim();
+            const finalNum = String(rosterEntry.numero || getPlayerSeasonNumber(p, selCat) || "").trim();
             if (finalNum !== "") {
                 counts[finalNum] = (counts[finalNum] || 0) + 1;
             }
@@ -749,13 +753,29 @@ function renderPlayers() {
     }
 }
 
+function getPlayerSeasonNumber(player, category) {
+    if (!player) return "";
+    const cat = String(category || (typeof categorySelect !== 'undefined' && categorySelect ? categorySelect.value : "") || player.CATEGORIA || "").trim();
+    if (player.Numeros && typeof player.Numeros === 'object') {
+        if (cat && player.Numeros[cat] !== undefined && String(player.Numeros[cat]).trim() !== "") {
+            return String(player.Numeros[cat]).trim();
+        }
+        const primaryCat = String(player.CATEGORIA || "").trim();
+        if (primaryCat && player.Numeros[primaryCat] !== undefined && String(player.Numeros[primaryCat]).trim() !== "") {
+            return String(player.Numeros[primaryCat]).trim();
+        }
+    }
+    const fallback = player.NUMERO_TEMPORADA || player.Numero || player.NUMERO || player['Nº'] || "";
+    return String(fallback).trim();
+}
+
 function createPlayerRow(p, duplicateNumbers = [], coachRole = "") {
     const dni = String(p.DNI);
     const isCoach = p._tipo === 'entrenadores';
     const node = isCoach ? 'staff' : 'jugadores';
 
     const rosterEntry = (rosterData[node] && rosterData[node][dni]) || { seleccionado: false, numero: "" };
-    const numeroAMostrar = coachRole || rosterEntry.numero || p.NUMERO_TEMPORADA || "";
+    const numeroAMostrar = coachRole || rosterEntry.numero || getPlayerSeasonNumber(p) || "";
 
     const { isDisabled = false, disabledText = '', isExpired = false, expDate = null, isFUBBInvalid = false, estadoLicencia = '', isSancionado = false, isCurrentlyCedido = false, fechasRestantes = 0 } = p._disabilityData || {};
 

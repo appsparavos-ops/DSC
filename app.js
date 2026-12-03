@@ -540,8 +540,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (input.dataset.category) newNumeros[String(input.dataset.category).trim()] = input.value.trim();
             });
         }
-        const primaryCategory = playerToUpdate.CATEGORIA;
-        const newPrimaryNumber = (primaryCategory && newNumeros[primaryCategory] !== undefined) ? newNumeros[primaryCategory] : playerToUpdate.Numero;
+        const primaryCategory = String(playerToUpdate.CATEGORIA || '').trim();
+        const newPrimaryNumber = (primaryCategory && newNumeros[primaryCategory] !== undefined) ? newNumeros[primaryCategory] : (playerToUpdate.Numero ?? '');
 
 
         if (playerToUpdate.esAutorizado) {
@@ -591,7 +591,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 const equipoAuthElement = document.getElementById('edit-equipoAutorizado');
                 finalData.equipoAutorizado = equipoAuthElement ? equipoAuthElement.value.trim() : (playerToUpdate.equipoAutorizado || '');
                 finalData.Numeros = newNumeros;
-                finalData.Numero = newPrimaryNumber;
+                const finalPrimaryCat = String(finalData.CATEGORIA || primaryCategory).trim();
+                finalData.Numero = (finalPrimaryCat && newNumeros[finalPrimaryCat] !== undefined) ? newNumeros[finalPrimaryCat] : newPrimaryNumber;
             }
 
             if (playerToUpdate.TEMPORADA !== finalData.TEMPORADA) {
